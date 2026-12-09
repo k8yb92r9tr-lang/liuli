@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>摆造型 - 绳结解谜</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+        body {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            background: #f7f2ee;
+            font-family: system-ui, -apple-system, sans-serif;
+            padding: 16px;
+            box-sizing: border-box;
+            overscroll-behavior: none;
+            touch-action: manipulation;
+        }
+
+        /* ===== 开始界面 ===== */
+        #startScreen {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 18px;
+            text-align: center;
+        }
+        .big-title { font-size: 30px; font-weight: 600; color: #6d6875; letter-spacing: 2px; }
+        .big-tip { color: #9a917f; font-size: 14px; line-height: 1.8; }
+        .btn {
+            padding: 11px 36px;
+            border: none;
+            border-radius: 22px;
+            font-size: 15px;
+            cursor: pointer;
+            min-width: 160px;
+        }
+        .btn-primary { background: #e9c46a; color: #3a2f12; font-weight: 600; }
+        .btn-ghost { background: #eee5d8; color: #5a5347; }
+        .btn-ghost:disabled { opacity: 0.4; cursor: default; }
+
+        /* ===== 游戏界面 ===== */
+        #gameScreen { display: none; flex-direction: column; align-items: center; }
+        h3 { color: #5a5347; margin: 8px 0 2px; font-weight: 600; }
+        .level-tip { color: #9a917f; font-size: 14px; margin-bottom: 10px; }
+        .stage {
+            border-radius: 16px;
+            background: #fff;
+            box-shadow: 0 4px 16px rgba(0,0,0,0.08);
+            overflow: hidden;
+            touch-action: none;
+        }
+        canvas { display: block; touch-action: none; max-width: 100%; user-select: none; -webkit-user-select: none; }
+        .status { margin-top: 10px; font-size: 14px; color: #6b6353; min-height: 20px; }
+        .status.win { color: #90be6d; }
+        .status.lose { color: #d1495b; }
+        .btn-row { margin-top: 12px; display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+        button {
+            padding: 8px 18px; border: none; border-radius: 20px; cursor: pointer;
+            font-size: 14px; background: #eee5d8; color: #5a5347;
+        }
+        button.primary { background: #e9c46a; color: #3a2f12; font-weight: 600; }
+        button:disabled { opacity: 0.4; cursor: default; }
+        .hint { margin-top: 8px; color: #a99f8a; font-size: 12px; }
+    </style>
+</head>
+<body>
+
+<!-- 开始界面 -->
+<div id="startScreen">
+    <div class="big-title">摆造型 🪢</div>
+    <div class="big-tip">拖动圆点，把绳结摆成和影子一样的造型<br>节点位置和连线都对上才算过关</div>
+    <button class="btn btn-primary" onclick="startNewGame()">开始游戏</button>
+    <button id="continueBtn" class="btn btn-ghost" disabled onclick="continueGame()">继续游戏</button>
+</div>
+
+<!-- 游戏界面 -->
+<div id="gameScreen">
+    <h3>摆造型 🪢</h3>
+    <div class="level-tip" id="levelTip">第 1 关 · 星星</div>
+    <div class="stage"><canvas id="game" width="380" height="360"></canvas></div>
+    <div class="status" id="status"></div>
+    <div class="btn-row">
+        <button id="resetBtn" onclick="resetLevel()">重玩本关</button>
+        <button id="nextBtn" class="primary" style="display:none" onclick="nextLevel()">下一关</button>
+        <button onclick="backToStart()">返回主页</button>
+    </div>
+    <div class="hint">对照浅色影子，拖动圆点把绳结摆成一样的造型</div>
+</div>
+
+<script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const startScreen = document.getElementById('startScreen');
+    const gameScreen = document.getElementById('gameScreen');
+    const levelTip = document.getElementById('levelTip');
+    const statusEl = document.getElementById('status');
+    const nextBtn = document.getElementById('nextBtn');
+    const continueBtn = document.getElementById('continueBtn');
+
+    const palette = ['#d1495b', '#e9c46a', '#9b5de5', '#43aa8b', '#f4a261', '#577590'];
+    const NODE_R = 12;
+    const TOL = 18; // 归位容差（像素）
+    const SAVE_KEY = 'ropeShapeLevel_v1';
+
+    // ===== 本地存档（带兜底，小程序/webview 不支持时静默失败） =====
+    function readSave() {
+        try {
+            const v = localStorage.getItem(SAVE_KEY);
+            return v == null ? null : parseInt(v);
+        } catch (e) { return null; }
+    }
+    function writeSave(v) {
+        try { localStorage.setItem(SAVE_KEY, String(v)); } catch (e) {}
+    }
+
+    // 造型关卡：name 造型名，nodes 目标坐标，edges 连线，limit 步数
+    const levels = [
+        {
+            name: '星星', limit: 6,
+            nodes: [
+                {x:190,y:80}, {x:285,y:150}, {x:250,y:260}, {x:130,y:260}, {x:95,y:150}
+            ],
+            edges: [[0,2],[2,4],[4,1],[1,3],[3,0]]
+        },
+        {
+            name: '菱形', limit: 6,
+            nodes: [
+                {x:190,y:80}, {x:290,y:180}, {x:190,y:280}, {x:90,y:180}
+            ],
+            edges: [[0,1],[1,2],[2,3],[3,0]]
+        },
+        {
+            name: '小鱼', limit: 7,
+            nodes: [
+                {x:70,y:180}, {x:150,y:125}, {x:290,y:135}, {x:290,y:225},
+                {x:150,y:235}, {x:115,y:165}
+            ],
+            edges: [[0,1],[1,2],[2,3],[3,4],[4,0]]
+        },
+        {
+            name: '箭头', limit: 7,
+            nodes: [
+                {x:70,y:180}, {x:160,y:110}, {x:160,y:250}, {x:290,y:110}, {x:290,y:250}
+            ],
+            edges: [[0,1],[1,3],[3,4],[4,2],[2,0]]
+        },
+        {
+            name: '月亮', limit: 8,
+            nodes: [
+                {x:150,y:80}, {x:260,y:130}, {x:240,y:250}, {x:150,y:280}, {x:190,y:180}
+            ],
+            edges: [[0,1],[1,2],[2,3],[3,4],[4,0]]
+        },
+        {
+            name: '杯子', limit: 9,
+            nodes: [
+                {x:120,y:120}, {x:240,y:120}, {x:240,y:240}, {x:120,y:240},
+                {x:280,y:150}, {x:280,y:210}
+            ],
+            edges: [[0,1],[1,2],[2,3],[3,0],[1,4],[4,5],[5,2]]
+        },
+        {
+            name: '椅子', limit: 9,
+            nodes: [
+                {x:120,y:110}, {x:240,y:110}, {x:120,y:180}, {x:240,y:180},
+                {x:120,y:270}, {x:240,y:270}
+            ],
+            edges: [[0,1],[0,2],[1,3],[2,3],[2,4],[3,5],[4,5]]
+        },
+        {
+            name: '帽子', limit: 8,
+            nodes: [
+                {x:120,y:170}, {x:260,y:170}, {x:190,y:90}, {x:150,y:170}, {x:230,y:170}
+            ],
+            edges: [[0,1],[0,2],[2,1],[0,3],[1,4]]
+        },
+        {
+            name: '小树', limit: 10,
+            nodes: [
+                {x:190,y:80}, {x:120,y:140}, {x:260,y:140}, {x:130,y:200},
+                {x:250,y:200}, {x:190,y:200}, {x:170,y:280}, {x:210,y:280}
+            ],
+            edges: [[0,1],[1,3],[3,5],[5,4],[4,2],[2,0],[5,6],[5,7]]
+        },
+        {
+            name: '爱心', limit: 11,
+            nodes: [
+                {x:150,y:135}, {x:110,y:190}, {x:150,y:245}, {x:190,y:268},
+                {x:230,y:245}, {x:270,y:190}, {x:230,y:135}, {x:190,y:165}
+            ],
+            edges: [[0,1],[1,2],[2,3],[3,4],[4,5],[5,6],[6,7],[7,0]]
+        },
+        {
+            name: '钻石', limit: 10,
+            nodes: [
+                {x:190,y:80}, {x:100,y:150}, {x:280,y:150}, {x:150,y:250},
+                {x:230,y:250}, {x:190,y:150}
+            ],
+            edges: [[0,1],[0,2],[1,5],[2,5],[1,3],[3,4],[4,2]]
+        },
+        {
+            name: '小猫', limit: 11,
+            nodes: [
+                {x:120,y:110}, {x:260,y:110}, {x:100,y:180}, {x:280,y:180},
+                {x:120,y:240}, {x:260,y:240}, {x:190,y:180}
+            ],
+            edges: [[0,2],[2,6],[6,3],[3,1],[0,1],[2,4],[4,5],[5,3]]
+        },
+        {
+            name: '雨伞', limit: 10,
+            nodes: [
+                {x:190,y:80}, {x:100,y:130}, {x:280,y:130}, {x:120,y:180},
+                {x:260,y:180}, {x:190,y:180}, {x:190,y:270}
+            ],
+            edges: [[0,1],[1,3],[3,5],[5,4],[4,2],[2,0],[5,6]]
+        },
+        {
+            name: '蝴蝶', limit: 12,
+            nodes: [
+                {x:155,y:75}, {x:225,y:75}, {x:95,y:125}, {x:285,y:125},
+                {x:105,y:225}, {x:275,y:225}, {x:190,y:115}, {x:190,y:225}
+            ],
+            edges: [[0,6],[1,6],[6,2],[6,3],[2,4],[3,5],[4,7],[5,7],[6,7]]
+        },
+        {
+            name: '房子', limit: 12,
+            nodes: [
+                {x:110,y:260}, {x:270,y:260}, {x:110,y:160}, {x:270,y:160},
+                {x:190,y:90},  {x:165,y:260}, {x:215,y:260}, {x:190,y:215}
+            ],
+            edges: [[0,2],[2,4],[4,3],[3,1],[0,1],[2,3],[5,7],[7,6],[5,6]]
+        },
+        {
+            name: '小车', limit: 12,
+            nodes: [
+                {x:100,y:170}, {x:160,y:120}, {x:240,y:120}, {x:290,y:170},
+                {x:290,y:220}, {x:100,y:220}, {x:140,y:230}, {x:250,y:230}
+            ],
+            edges: [[0,1],[1,2],[2,3],[3,4],[4,5],[5,0],[5,6],[4,7]]
+        },
+        {
+            name: '乌龟', limit: 13,
+            nodes: [
+                {x:190,y:110}, {x:120,y:150}, {x:260,y:150}, {x:110,y:210},
+                {x:270,y:210}, {x:150,y:250}, {x:230,y:250}, {x:190,y:180}
+            ],
+            edges: [[0,1],[1,3],[3,5],[5,6],[6,4],[4,2],[2,0],[1,7],[2,7]]
+        },
+        {
+            name: '台灯', limit: 11,
+            nodes: [
+                {x:130,y:90}, {x:250,y:90}, {x:190,y:150}, {x:190,y:260},
+                {x:140,y:270}, {x:240,y:270}
+            ],
+            edges: [[0,1],[1,2],[2,0],[2,3],[3,4],[4,5],[5,3]]
+        },
+        {
+            name: '剪刀', limit: 10,
+            nodes: [
+                {x:120,y:100}, {x:260,y:260}, {x:120,y:260}, {x:260,y:100}, {x:190,y:180}
+            ],
+            edges: [[0,4],[4,1],[2,4],[4,3]]
+        },
+        {
+            name: '天鹅', limit: 14,
+            nodes: [
+                {x:150,y:100}, {x:220,y:80}, {x:270,y:130}, {x:240,y:190}, {x:150,y:200},
+                {x:110,y:180}, {x:130,y:230}, {x:230,y:230}, {x:190,y:160}
+            ],
+            edges: [[0,1],[1,2],[2,3],[3,4],[4,5],[5,0],[4,6],[6,7],[7,3],[3,8]]
+        }
+    ];
+
+    let levelIndex = 0;
+    let target = [];    // 目标造型坐标
+    let current = [];  // 当前节点坐标
+    let edges = [];
+    let targetEdges = new Set(); // 目标边集（规范化键）
+    let limit = 0;
+    let steps = 0;
+    let locked = false;
+    let dragging = null;
+    let offsetX = 0, offsetY = 0;
+
+    // ===== 界面切换 =====
+    function showGame() {
+        startScreen.style.display = 'none';
+        gameScreen.style.display = 'flex';
+    }
+    function showStart() {
+        gameScreen.style.display = 'none';
+        startScreen.style.display = 'flex';
+        refreshContinueBtn();
+    }
+    function refreshContinueBtn() {
+        const s = readSave();
+        if (s != null && s >= 0 && s < levels.length) {
+            continueBtn.disabled = false;
+            continueBtn.textContent = `继续游戏（第 ${s + 1} 关）`;
+        } else {
+            continueBtn.disabled = true;
+            continueBtn.textContent = '继续游戏';
+        }
+    }
+    function startNewGame() {
+        writeSave(0);
+        levelIndex = 0;
+        showGame();
+        loadLevel(0);
+    }
+    function continueGame() {
+        const s = readSave();
+        if (s == null) return;
+        levelIndex = Math.max(0, Math.min(s, levels.length - 1));
+        showGame();
+        loadLevel(levelIndex);
+    }
+    function backToStart() { showStart(); }
+
+    function loadLevel(idx) {
+        levelIndex = idx;
+        const lv = levels[idx];
+        target = lv.nodes.map(n => ({x: n.x, y: n.y}));
+        edges = lv.edges.map(e => [e[0], e[1]]);
+        targetEdges = new Set(edges.map(([a,b]) => a<b ? a+'-'+b : b+'-'+a));
+        limit = lv.limit;
+        steps = 0;
+        locked = false;
+        scramble();
+        statusEl.className = 'status';
+        statusEl.textContent = '';
+        nextBtn.style.display = 'none';
+        levelTip.textContent = `第 ${idx + 1} 关 · ${lv.name}`;
+        draw();
+    }
+
+    // 打乱：把节点随机挪开，保证离目标有一段距离
+    function scramble() {
+        current = target.map(t => {
+            let x = t.x, y = t.y, tries = 0;
+            do {
+                x = 40 + Math.random() * (canvas.width - 80);
+                y = 40 + Math.random() * (canvas.height - 80);
+                tries++;
+            } while (Math.hypot(x - t.x, y - t.y) < 45 && tries < 30);
+            return {x, y};
+        });
+    }
+
+    // ====== 绘制 ======
+    function line(a, b, style, width) {
+        ctx.strokeStyle = style;
+        ctx.lineWidth = width;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(a.x, a.y);
+        ctx.lineTo(b.x, b.y);
+        ctx.stroke();
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // 影子（目标轮廓）
+        ctx.save();
+        ctx.globalAlpha = 0.35;
+        edges.forEach(e => line(target[e[0]], target[e[1]], '#b8a584', 4));
+        target.forEach(t => {
+            ctx.beginPath();
+            ctx.arc(t.x, t.y, NODE_R, 0, Math.PI * 2);
+            ctx.fillStyle = '#cdbb99';
+            ctx.fill();
+        });
+        ctx.restore();
+
+        // 当前造型
+        edges.forEach((e, i) => line(current[e[0]], current[e[1]], palette[i % palette.length], 5));
+        current.forEach(n => {
+            ctx.beginPath();
+            ctx.arc(n.x, n.y, NODE_R, 0, Math.PI * 2);
+            ctx.fillStyle = '#6d6875';
+            ctx.fill();
+            ctx.beginPath();
+            ctx.arc(n.x - 3, n.y - 3, 3, 0, Math.PI * 2);
+            ctx.fillStyle = 'rgba(255,255,255,0.3)';
+            ctx.fill();
+        });
+
+        updateStatus();
+    }
+
+    function updateStatus() {
+        if (!locked) {
+            statusEl.className = 'status';
+            statusEl.textContent = `剩余步数：${limit - steps}`;
+        }
+    }
+
+    // ====== 判定：位置集合 + 连线边集都对上影子即过关，允许节点编号重排（对称互换） ======
+    function checkWin() {
+        const n = target.length;
+        if (current.length !== n) return false;
+
+        // 每个当前节点候选的目标点（距离在容差内）
+        const cand = current.map(c => {
+            const list = [];
+            for (let t = 0; t < n; t++) {
+                const d = (c.x - target[t].x) ** 2 + (c.y - target[t].y) ** 2;
+                if (d < TOL * TOL) list.push(t);
+            }
+            return list;
+        });
+        if (cand.some(l => l.length === 0)) return false;
+
+        const perm = new Array(n).fill(-1);
+        const used = new Array(n).fill(false);
+
+        function edgesMatch(p) {
+            const s = new Set();
+            for (const [u, v] of edges) {
+                const a = p[u], b = p[v];
+                s.add(a < b ? a + '-' + b : b + '-' + a);
+            }
+            if (s.size !== targetEdges.size) return false;
+            for (const k of s) if (!targetEdges.has(k)) return false;
+            return true;
+        }
+
+        function backtrack(i) {
+            if (i === n) return edgesMatch(perm);
+            for (const t of cand[i]) {
+                if (used[t]) continue;
+                used[t] = true;
+                perm[i] = t;
+                if (backtrack(i + 1)) return true;
+                used[t] = false;
+                perm[i] = -1;
+            }
+            return false;
+        }
+        return backtrack(0);
+    }
+
+    function afterMove() {
+        if (locked) return;
+        if (checkWin()) {
+            locked = true;
+            // 存档：通关后记下一关（最后一关则留在最后一关）
+            writeSave(Math.min(levelIndex + 1, levels.length - 1));
+            statusEl.className = 'status win';
+            statusEl.textContent = '🎉 还原成功！';
+            nextBtn.textContent = levelIndex === levels.length - 1 ? '再玩一遍' : '下一关';
+            nextBtn.style.display = 'inline-block';
+            return;
+        }
+        if (steps >= limit) {
+            locked = true;
+            statusEl.className = 'status lose';
+            statusEl.textContent = '😵 步数用完了，重玩一次吧';
+        }
+    }
+
+    // ====== 交互（Pointer Events 统一鼠标 / 触摸，带指针捕获） ======
+    function getPos(e) {
+        const rect = canvas.getBoundingClientRect();
+        return {
+            x: (e.clientX - rect.left) * (canvas.width / rect.width),
+            y: (e.clientY - rect.top) * (canvas.height / rect.height)
+        };
+    }
+
+    function hitRadius(e) {
+        // 手指热点比鼠标大一圈，方便手机点中圆点
+        return e.pointerType === 'touch' ? NODE_R + 16 : NODE_R + 6;
+    }
+
+    function beginDrag(e) {
+        if (locked || dragging !== null) return;
+        e.preventDefault();
+        const p = getPos(e);
+        const r = hitRadius(e);
+        for (let i = 0; i < current.length; i++) {
+            const dx = p.x - current[i].x, dy = p.y - current[i].y;
+            if (dx * dx + dy * dy < r * r) {
+                dragging = i;
+                offsetX = dx;
+                offsetY = dy;
+                try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+                break;
+            }
+        }
+    }
+
+    function moveDrag(e) {
+        if (dragging === null) return;
+        e.preventDefault();
+        const p = getPos(e);
+        current[dragging].x = Math.max(NODE_R, Math.min(canvas.width - NODE_R, p.x - offsetX));
+        current[dragging].y = Math.max(NODE_R, Math.min(canvas.height - NODE_R, p.y - offsetY));
+        draw();
+    }
+
+    function endDrag() {
+        if (dragging === null) return;
+        dragging = null;
+        steps++;
+        afterMove();
+        draw();
+    }
+
+    function resetLevel() { loadLevel(levelIndex); }
+    function nextLevel() {
+        if (levelIndex === levels.length - 1) loadLevel(0);
+        else loadLevel(levelIndex + 1);
+    }
+
+    // 指针事件为主，鼠标/触摸兼容事件一并挂上（beginDrag 内防重入去重）
+    canvas.addEventListener('pointerdown', beginDrag);
+    canvas.addEventListener('pointermove', moveDrag);
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('pointercancel', endDrag);
+
+    canvas.addEventListener('mousedown', beginDrag);
+    canvas.addEventListener('mousemove', moveDrag);
+    window.addEventListener('mouseup', endDrag);
+    canvas.addEventListener('touchstart', beginDrag, {passive: false});
+    canvas.addEventListener('touchmove', moveDrag, {passive: false});
+    window.addEventListener('touchend', endDrag);
+
+    // 初始化：停在开始界面，按存档决定继续按钮
+    refreshContinueBtn();
+</script>
+</body>
+</html>
